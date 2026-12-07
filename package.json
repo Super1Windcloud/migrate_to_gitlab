@@ -6,7 +6,9 @@
   "scripts": {
     "build": "tsdown src/index.ts",
     "start": "tsdown src/index.ts --on-success \"node dist/index.mjs\"",
-    "sync": "tsdown src/index.ts --on-success \"node dist/index.mjs\""
+    "sync": "tsdown src/index.ts --on-success \"node dist/index.mjs\"",
+    "sync:upstream": "node --env-file=.env src/upstream-sync.mjs",
+    "sync:install-schedule": "node scripts/install-sync-schedule.mjs"
   },
   "keywords": [],
   "author": "",
