@@ -4,20 +4,18 @@ import { apiClient, runPool } from './upstream-api.mjs';
 import { acquireLock, gitSync, projectPath } from './upstream-git.mjs';
 import { projectPatch, syncDiscussions, syncReleases } from './upstream-metadata.mjs';
 
-const defaultOwner = 'Super1Windcloud';
 const MiB = 1024 * 1024;
 
 function configuration() {
   const githubToken=process.env.GITHUB_TOKEN;
   const gitlabToken=process.env.GITLAB_TOKEN;
   if(!githubToken||!gitlabToken)throw new Error('GITHUB_TOKEN and GITLAB_TOKEN must be configured');
-  const owner=process.env.GITHUB_OWNER || defaultOwner;
-  const namespace=process.env.GITLAB_NAMESPACE || owner;
-  if (![owner,namespace].every(name=>/^[\w.-]+$/.test(name))) throw new Error('Invalid GitHub owner or GitLab personal namespace');
+  const owner=process.env.GITHUB_OWNER?.trim();
+  const namespace=process.env.GITLAB_NAMESPACE?.trim();
+  if(!owner||!namespace)throw new Error('GITHUB_OWNER and GITLAB_NAMESPACE must be configured in .env');
+  if (![owner,namespace].every(name=>/^\w[\w.-]*$/.test(name))) throw new Error('Invalid GitHub owner or GitLab personal namespace');
   const maxMiB=Number(process.env.RELEASE_ASSET_MAX_MIB ?? '10');
   if(!Number.isFinite(maxMiB)||maxMiB<0||maxMiB>100)throw new Error('RELEASE_ASSET_MAX_MIB must be between 0 and 100');
-  const defaults = [owner, namespace].every(name=>name.toLowerCase()===defaultOwner.toLowerCase())
-    ? {hypersend:'hypersend-github'} : {};
   const overrides=JSON.parse(process.env.GITLAB_REPO_PATH_MAP || '{}');
   if(!overrides||Array.isArray(overrides)||typeof overrides!=='object'||
       Object.values(overrides).some(path=>typeof path!=='string'||!/^[\w.-]+$/.test(path)||projectPath(path)!==path)) {
@@ -25,7 +23,7 @@ function configuration() {
   }
   return {
     githubToken,gitlabToken,owner,namespace,maxReleaseBytes:Math.floor(maxMiB*MiB),
-    paths:new Map(Object.entries({...defaults,...overrides}).map(([name,path])=>[name.toLowerCase(),path])),
+    paths:new Map(Object.entries(overrides).map(([name,path])=>[name.toLowerCase(),path])),
     cache:resolve(process.env.SYNC_CACHE_DIR || '.sync-cache'),
   };
 }

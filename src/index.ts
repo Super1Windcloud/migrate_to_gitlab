@@ -16,7 +16,12 @@ if (!GITLAB_TOKEN) {
 }
 
 const GITLAB_API_BASE = 'https://gitlab.com/api/v4';
-const TARGET_USERNAME = 'Super1Windcloud';
+const GITHUB_OWNER = process.env.GITHUB_OWNER?.trim() ?? '';
+const TARGET_USERNAME = process.env.GITLAB_NAMESPACE?.trim() ?? '';
+if (!GITHUB_OWNER || !TARGET_USERNAME || ![GITHUB_OWNER, TARGET_USERNAME].every((name) => /^\w[\w.-]*$/.test(name))) {
+  console.error('❌ Error: Set a valid GITHUB_OWNER and GITLAB_NAMESPACE in .env');
+  process.exit(1);
+}
 const EXPORT_DIR = process.env.EXPORT_DIR || '/Users/super/Desktop/github大号仓库数据导出';
 
 interface RepoMeta {
@@ -379,7 +384,7 @@ async function main() {
   console.log(`📋 Found ${existingProjects.size} existing projects on GitLab.`);
 
   // 4. Prepare repos
-  const bareReposBase = path.join(EXPORT_DIR, 'repositories', TARGET_USERNAME);
+  const bareReposBase = path.join(EXPORT_DIR, 'repositories', GITHUB_OWNER);
   const syncQueue = reposMeta.map((repo) => {
     const barePath = path.join(bareReposBase, `${repo.name}.git`);
     return {

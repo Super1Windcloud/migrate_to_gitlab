@@ -2,7 +2,15 @@
 
 ## 每晚同步 GitHub 上游
 
-在本机 `.env` 中配置 `GITHUB_TOKEN`（仓库读取权限）和 `GITLAB_TOKEN`（目标 GitLab 账号的 `api` 权限）。默认同步 `Super1Windcloud` 个人账号下的仓库。可通过 `GITHUB_OWNER` 和 `GITLAB_NAMESPACE` 指定其他个人账号。
+在本机 `.env` 中配置源账号、目标个人命名空间和对应令牌。GitHub 令牌需要仓库读取权限，GitLab 令牌需要 `api` 权限。
+
+```dotenv
+GITHUB_OWNER=your_github_owner
+GITLAB_NAMESPACE=your_gitlab_namespace
+GITHUB_TOKEN=your_read_only_github_token
+GITLAB_TOKEN=your_gitlab_api_token
+GITLAB_REPO_PATH_MAP='{"source-repo":"destination-project"}'
+```
 
 ```bash
 pnpm sync:upstream --check-auth
@@ -15,7 +23,7 @@ macOS LaunchAgent 使用本机时区，每天 **20:00** 执行。已登录会话
 
 同步分支、标签、仓库设置、Issue、评论、标签和里程碑。GitHub PR 的状态、分支和讨论保存在带源链接的 GitLab Issue 中。Release 发布说明和小附件会同步，超过 `RELEASE_ASSET_MAX_MIB`（默认 10 MiB）的附件会跳过。GitLab 上已有的独立分支、标签和记录会保留。
 
-冲突和写入失败会进入日志，命令退出码为非零。可以用 `--repo 仓库名` 单独重试。GitHub `hypersend` 默认同步到 GitLab `hypersend-github`，其他路径例外可通过 `GITLAB_REPO_PATH_MAP` 中的 JSON 对象配置。
+冲突和写入失败会进入日志，命令退出码为非零。可以用 `--repo 仓库名` 单独重试。`GITLAB_REPO_PATH_MAP` 为可选的 JSON 对象，用于配置目标路径例外。
 
 ## 本地导出包迁移
 
@@ -33,6 +41,8 @@ macOS LaunchAgent 使用本机时区，每天 **20:00** 执行。已登录会话
 
 1. 配置 `.env`：
    ```env
+   GITHUB_OWNER=your_github_owner
+   GITLAB_NAMESPACE=your_gitlab_namespace
    GITLAB_TOKEN=your_gitlab_token_here
    ```
 
