@@ -19,7 +19,9 @@ pnpm sync:upstream
 pnpm sync:install-schedule
 ```
 
-macOS LaunchAgent 使用本机时区，每天 **20:00** 执行。已登录会话中的 Mac 若在 20:00 睡眠，会在唤醒后补跑。运行日志位于 `.sync-cache/upstream-sync.log` 和 `.sync-cache/upstream-sync.err.log`。
+每天 **20:00（America/Los_Angeles）** 由 oxmgr 的 `github-to-gitlab-sync` 定时任务执行，需要 oxmgr 0.7 或以上版本。Oxmgr 在 UTC 03:00 和 04:00 触发候选任务，脚本在其中对应太平洋时间 20:00 的一次执行同步。
+
+安装命令会验证新任务，再卸载旧版 macOS LaunchAgent。使用 `oxmgr status github-to-gitlab-sync` 查看调度状态，使用 `oxmgr logs github-to-gitlab-sync` 查看日志。需要立即同步时，运行 `pnpm sync:upstream`。
 
 同步分支、标签、仓库设置、Issue、评论、标签和里程碑。GitHub PR 的状态、分支和讨论保存在带源链接的 GitLab Issue 中。Release 发布说明和小附件会同步，超过 `RELEASE_ASSET_MAX_MIB`（默认 10 MiB）的附件会跳过。GitLab 上已有的独立分支、标签和记录会保留。
 

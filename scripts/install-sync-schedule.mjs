@@ -1,77 +1,122 @@
 import { execFile } from 'node:child_process';
-import { mkdir, rename, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { isSyncHour, syncTimeZone } from './run-scheduled-sync.mjs';
 
-const exec=promisify(execFile);
-const root=fileURLToPath(new URL('../',import.meta.url));
-const label='com.super.github-to-gitlab-sync';
-const domain=`gui/${process.getuid()}`;
-const job=domain+'/'+label;
-const launchAgents=join(homedir(),'Library','LaunchAgents');
-const cache=join(root,'.sync-cache');
-const plist=join(launchAgents,label+'.plist');
-const temporary=plist+'.new';
-const out=join(cache,'upstream-sync.log');
-const err=join(cache,'upstream-sync.err.log');
-const args=[process.execPath,'--env-file='+join(root,'.env'),join(root,'src','upstream-sync.mjs')];
+const exec = promisify(execFile);
+const root = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '');
+const name = 'github-to-gitlab-sync';
+const schedule = '0 3,4 * * *';
+const cache = join(root, '.sync-cache');
+const oxfile = join(cache, 'oxmgr.toml');
+const launcher = join(root, 'scripts', 'run-scheduled-sync.mjs');
+const envFile = '--env-file=' + join(root, '.env');
+const upstream = join(root, 'src', 'upstream-sync.mjs');
+const jobPath = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+const command = [process.execPath, envFile, launcher]
+  .map(value => "'" + value.replaceAll("'", "'\\''") + "'").join(' ');
 
-const xml=value=>String(value).replace(/[&<>"']/g,char=>({
-  '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;',
-})[char]);
-const element=value=>'<string>'+xml(value)+'</string>';
-const wrapper=`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-  <dict>
-    <key>Label</key>${element(label)}
-    <key>ProgramArguments</key>
-    <array>
-      ${args.map(element).join('\n      ')}
-    </array>
-    <key>WorkingDirectory</key>${element(root)}
-    <key>EnvironmentVariables</key>
-    <dict>
-      <key>PATH</key>${element('/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin')}
-    </dict>
-    <key>StartCalendarInterval</key>
-    <dict>
-      <key>Hour</key><integer>20</integer>
-      <key>Minute</key><integer>0</integer>
-    </dict>
-    <key>StandardOutPath</key>${element(out)}
-    <key>StandardErrorPath</key>${element(err)}
-  </dict>
-</plist>
+const definition = `[[apps]]
+name = ${JSON.stringify(name)}
+command = ${JSON.stringify(command)}
+cwd = ${JSON.stringify(root)}
+schedule = ${JSON.stringify(schedule)}
+restart_policy = "never"
+
+[apps.env]
+PATH = ${JSON.stringify(jobPath)}
 `;
 
-async function install() {
-  if(process.platform!=='darwin')throw new Error('This schedule installer requires macOS');
-  await exec(process.execPath,[...args.slice(1),'--check-auth'],{cwd:root,timeout:90000});
-  await mkdir(cache,{recursive:true,mode:0o700});
-  await mkdir(launchAgents,{recursive:true});
-  await writeFile(temporary,wrapper,{mode:0o600});
+const launchctl = '/bin/launchctl';
+const previousLabel = 'com.super.github-to-gitlab-sync';
+const previousJob = `gui/${process.getuid()}/${previousLabel}`;
+const previousPlist = join(homedir(), 'Library', 'LaunchAgents', previousLabel + '.plist');
+
+async function legacyState() {
+  let service = '';
   try {
-    await exec('/usr/bin/plutil',['-lint',temporary]);
-    const old=await exec('/bin/launchctl',['print',job]).catch(()=>null);
-    if(old){
-      if(/\bpid\s*=\s*\d+/.test(old.stdout))throw new Error('The previous scheduled sync is running');
-      await exec('/bin/launchctl',['bootout',job]);
+    service = (await exec(launchctl, ['print', previousJob])).stdout;
+  } catch (error) {
+    if (!/Could not find service/i.test(error.stderr ?? '')) throw error;
+  }
+  let args;
+  try {
+    args = JSON.parse((await exec('/usr/bin/plutil', ['-extract', 'ProgramArguments', 'json', '-o', '-', previousPlist])).stdout);
+  } catch (error) {
+    if (!/does not exist|No such file/i.test((error.stderr ?? '') + (error.stdout ?? ''))) throw error;
+  }
+  if (args && !args.includes(upstream)) throw new Error('The old LaunchAgent points to a different project');
+  if (service && !service.split('\n').some(line => line.trim() === 'path = ' + previousPlist)) {
+    throw new Error('The loaded LaunchAgent points to a different plist');
+  }
+  return { loaded: Boolean(service), hasPlist: Boolean(args) };
+}
+
+async function retireLegacy(previous) {
+  if (!previous.loaded && !previous.hasPlist) return;
+  if (previous.loaded) await exec(launchctl, ['bootout', previousJob]);
+  await exec(launchctl, ['disable', previousJob]);
+  if (previous.hasPlist) await unlink(previousPlist);
+  const after = await legacyState();
+  if (after.loaded || after.hasPlist) throw new Error('The previous LaunchAgent is still installed');
+}
+
+function nextRunFrom(row) {
+  if (!Number.isFinite(row.next_run_at)) throw new Error('Oxmgr did not report a next run time');
+  let tick = new Date(row.next_run_at * 1000);
+  for (let candidate = 0; candidate < 3; candidate++) {
+    if (isSyncHour(tick)) return tick;
+    const untilNextTick = tick.getUTCHours() === 3 ? 1 : 23;
+    tick = new Date(+tick + untilNextTick * 3600000);
+  }
+  throw new Error('Oxmgr next run does not match the configured sync time');
+}
+
+async function registeredJob() {
+  const processes = JSON.parse((await exec('oxmgr', ['list', '--json'])).stdout);
+  return processes.find(process => process.name === name);
+}
+
+function matchesSchedule(job) {
+  // Oxmgr's process listing omits the stored job environment.
+  return job?.desired_state === 'running' && ['scheduled', 'running'].includes(job.status) &&
+    job.schedule === schedule && job.cwd === root && job.command === process.execPath &&
+    job.restart_policy === 'never' &&
+    JSON.stringify(job.args) === JSON.stringify([envFile, launcher]);
+}
+
+async function install() {
+  if (process.platform !== 'darwin') throw new Error('This migration script is configured for macOS');
+  await exec(process.execPath, [envFile, upstream, '--check-auth'], { cwd: root, timeout: 90000 });
+  const legacy = await legacyState();
+  await mkdir(cache, { recursive: true, mode: 0o700 });
+  const temporary = join(cache, 'oxmgr.' + process.pid + '.toml');
+  try {
+    await writeFile(temporary, definition, { mode: 0o600 });
+    await exec('oxmgr', ['validate', '--only', name, temporary]);
+    await rename(temporary, oxfile);
+    let job = await registeredJob();
+    if (!matchesSchedule(job)) {
+      if (job?.status === 'running') throw new Error('The existing Oxmgr sync is running');
+      await exec('oxmgr', ['apply', '--only', name, oxfile]);
+      job = await registeredJob();
     }
-    await rename(temporary,plist);
-    await exec('/bin/launchctl',['bootstrap',domain,plist]);
-    await exec('/bin/launchctl',['enable',job]);
-    await exec('/bin/launchctl',['print',job]);
-    console.log(JSON.stringify({label,plist,time:'20:00',timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,log:out,errorLog:err}));
+    if (!matchesSchedule(job)) throw new Error('Oxmgr did not register the expected scheduled job');
+    const nextRun = nextRunFrom(job);
+    await retireLegacy(legacy);
+    console.log(JSON.stringify({
+      name, oxfile, time: '20:00', timezone: syncTimeZone, nextRun: nextRun.toISOString(),
+      stdout: job.stdout_log, stderr: job.stderr_log, previousLaunchAgentRetired: legacy.loaded || legacy.hasPlist,
+    }));
   } finally {
-    await unlink(temporary).catch(error=>{if(error.code!=='ENOENT')throw error;});
+    await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
 }
 
-install().catch(error=>{
-  const output=error.stderr?.trim()||error.message;
-  console.error(output);
-  process.exitCode=1;
+install().catch(error => {
+  console.error(error.stderr?.trim() || error.message);
+  process.exitCode = 1;
 });
