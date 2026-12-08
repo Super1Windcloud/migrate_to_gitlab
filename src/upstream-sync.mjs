@@ -2,9 +2,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { apiClient, runPool } from './upstream-api.mjs';
 import { acquireLock, gitSync, projectPath } from './upstream-git.mjs';
-import { projectPatch, syncDiscussions, syncReleases } from './upstream-metadata.mjs';
-
-const MiB = 1024 * 1024;
+import { projectPatch, syncReleases } from './upstream-metadata.mjs';
 
 function configuration() {
   const githubToken=process.env.GITHUB_TOKEN;
@@ -14,15 +12,13 @@ function configuration() {
   const namespace=process.env.GITLAB_NAMESPACE?.trim();
   if(!owner||!namespace)throw new Error('GITHUB_OWNER and GITLAB_NAMESPACE must be configured in .env');
   if (![owner,namespace].every(name=>/^\w[\w.-]*$/.test(name))) throw new Error('Invalid GitHub owner or GitLab personal namespace');
-  const maxMiB=Number(process.env.RELEASE_ASSET_MAX_MIB ?? '10');
-  if(!Number.isFinite(maxMiB)||maxMiB<0||maxMiB>100)throw new Error('RELEASE_ASSET_MAX_MIB must be between 0 and 100');
   const overrides=JSON.parse(process.env.GITLAB_REPO_PATH_MAP || '{}');
   if(!overrides||Array.isArray(overrides)||typeof overrides!=='object'||
       Object.values(overrides).some(path=>typeof path!=='string'||!/^[\w.-]+$/.test(path)||projectPath(path)!==path)) {
     throw new Error('GITLAB_REPO_PATH_MAP must be a JSON object with valid project paths');
   }
   return {
-    githubToken,gitlabToken,owner,namespace,maxReleaseBytes:Math.floor(maxMiB*MiB),
+    githubToken,gitlabToken,owner,namespace,
     paths:new Map(Object.entries(overrides).map(([name,path])=>[name.toLowerCase(),path])),
     cache:resolve(process.env.SYNC_CACHE_DIR || '.sync-cache'),
   };
@@ -106,7 +102,7 @@ async function waitForImport(gitlab,project) {
   throw new Error('GitLab URL import did not finish in 10 minutes');
 }
 
-async function synchronizeRepository(repo,path,known,services,config,options,log) {
+async function synchronizeRepository(repo,path,known,services,config,options) {
   const {github,gitlab,git}=services;
   const expected=config.namespace+'/'+path;
   const source='/repos/'+encodeURIComponent(config.owner)+'/'+encodeURIComponent(repo.name);
@@ -115,8 +111,7 @@ async function synchronizeRepository(repo,path,known,services,config,options,log
   if(options.dryRun){
     const [code,releases]=await Promise.all([git.synchronize(repo,path,true,Boolean(project)),github.list(source+'/releases')]);
     return {repo:repo.name,project:expected,wouldCreate:!project,code,
-      projectFields:project?Object.keys(projectPatch(repo,project)):[],releases:releases.filter(r=>!r.draft).length,
-      largeReleaseAssets:releases.flatMap(r=>r.assets).filter(asset=>asset.size>config.maxReleaseBytes).length,failures:[]};
+      projectFields:project?Object.keys(projectPatch(repo,project)):[],releases:releases.filter(r=>!r.draft).length,failures:[]};
   }
 
   if(!project)project=await createProject(gitlab,repo,path,config);
@@ -146,15 +141,12 @@ async function synchronizeRepository(repo,path,known,services,config,options,log
   } catch(error) {
     result.failures.push('Project metadata: '+error.message);
   }
-  const context={github,gitlab,source,destination,repo,githubToken:config.githubToken,maxReleaseBytes:config.maxReleaseBytes,
-    blockedTags:new Set(code.pending.filter(ref=>ref.startsWith('refs/tags/')).map(ref=>ref.slice(10))),log};
-  for(const [key,operation] of [['releases',syncReleases],['discussions',syncDiscussions]]){
-    try {
-      result[key]=await operation(context);
-      result.failures.push(...result[key].failures);
-    } catch(error) {
-      result.failures.push(key+': '+error.message);
-    }
+  const blockedTags=new Set(code.pending.filter(ref=>ref.startsWith('refs/tags/')).map(ref=>ref.slice(10)));
+  try {
+    result.releases=await syncReleases({github,gitlab,source,destination,blockedTags});
+    result.failures.push(...result.releases.failures);
+  } catch(error) {
+    result.failures.push('releases: '+error.message);
   }
   if(repo.archived&&!result.failures.length)await gitlab.json(destination+'/archive',{method:'POST'});
   return result;
@@ -187,11 +179,11 @@ async function main() {
       .filter(project=>sameAccount(project.namespace?.full_path,config.namespace))
       .map(project=>[project.path.toLowerCase(),project]));
     const git=gitSync({...config,redact});
-    log({action:options.dryRun?'plan upstream sync':'start upstream sync',repositories:repos.length,maxReleaseAssetBytes:config.maxReleaseBytes});
+    log({action:options.dryRun?'plan upstream sync':'start upstream sync',repositories:repos.length});
     const results=await runPool(mapped,3,async({repo,path})=>{
       let result;
       try {
-        result=await synchronizeRepository(repo,path,destinations.get(path.toLowerCase()),{github,gitlab,git},config,options,log);
+        result=await synchronizeRepository(repo,path,destinations.get(path.toLowerCase()),{github,gitlab,git},config,options);
       } catch(error) {
         result={repo:repo.name,failures:[redact(error.message)]};
       }
@@ -199,10 +191,8 @@ async function main() {
       return result;
     });
     const failed=results.filter(repo=>repo.failures.length);
-    const largeReleaseAssets=results.reduce((count,result)=>count+
-      (options.dryRun?result.largeReleaseAssets??0:result.releases?.largeReleaseAssetsSkipped??0),0);
     log({action:options.dryRun?'finish upstream plan':'finish upstream sync',repositories:repos.length,
-      failed:failed.map(repo=>repo.repo),...(options.dryRun?{largeReleaseAssets}:{largeReleaseAssetsSkipped:largeReleaseAssets})});
+      failed:failed.map(repo=>repo.repo)});
     if(failed.length)process.exitCode=1;
   } finally {
     await releaseLock();

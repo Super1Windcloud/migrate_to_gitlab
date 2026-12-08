@@ -31,7 +31,6 @@ interface RepoMeta {
   description: string | null;
   private: boolean;
   default_branch?: string;
-  has_issues?: boolean;
   has_wiki?: boolean;
   website?: string | null;
 }
@@ -47,17 +46,6 @@ interface ReleaseMeta {
   prerelease: boolean;
   published_at?: string;
   created_at?: string;
-}
-
-interface IssueMeta {
-  type: string;
-  url: string;
-  repository: string;
-  title: string;
-  body: string | null;
-  labels?: string[];
-  created_at?: string;
-  closed_at?: string | null;
 }
 
 interface GitLabProject {
@@ -284,54 +272,6 @@ async function syncReleases(
   return synced;
 }
 
-async function syncIssues(
-  project: GitLabProject,
-  issues: IssueMeta[]
-): Promise<number> {
-  if (issues.length === 0) return 0;
-
-  // Check existing issues
-  const existingRes = await apiRequest<any[]>(`/projects/${project.id}/issues?per_page=100`);
-  const existingTitles = new Set(
-    Array.isArray(existingRes.data) ? existingRes.data.map((i) => i.title) : []
-  );
-
-  let synced = 0;
-  for (const issue of issues) {
-    if (existingTitles.has(issue.title)) continue;
-
-    const labelNames = (issue.labels || []).map((l) => {
-      const parts = l.split('/');
-      return decodeURIComponent(parts[parts.length - 1]);
-    });
-
-    const body: Record<string, any> = {
-      title: issue.title,
-      description: issue.body || '',
-      labels: labelNames.join(','),
-    };
-    if (issue.created_at) {
-      body.created_at = issue.created_at;
-    }
-
-    const res = await apiRequest<any>(`/projects/${project.id}/issues`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
-
-    if (res.ok && res.data?.iid) {
-      if (issue.closed_at) {
-        await apiRequest(`/projects/${project.id}/issues/${res.data.iid}`, {
-          method: 'PUT',
-          body: JSON.stringify({ state_event: 'close' }),
-        });
-      }
-      synced++;
-    }
-  }
-  return synced;
-}
-
 async function runPool<T>(items: T[], concurrency: number, fn: (item: T, index: number) => Promise<void>) {
   let index = 0;
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -365,14 +305,6 @@ async function main() {
   if (fs.existsSync(releasesJsonPath)) {
     allReleases = JSON.parse(fs.readFileSync(releasesJsonPath, 'utf8'));
     console.log(`🏷️  Found ${allReleases.length} releases in export metadata.`);
-  }
-
-  // Load issues
-  let allIssues: IssueMeta[] = [];
-  const issuesJsonPath = path.join(EXPORT_DIR, 'issues_000001.json');
-  if (fs.existsSync(issuesJsonPath)) {
-    allIssues = JSON.parse(fs.readFileSync(issuesJsonPath, 'utf8'));
-    console.log(`💬 Found ${allIssues.length} issues in export metadata.`);
   }
 
   // 2. Resolve namespace ID
@@ -431,14 +363,8 @@ async function main() {
       );
       const releasesSynced = await syncReleases(project, repoReleases);
 
-      // 5. Sync issues
-      const repoIssues = allIssues.filter(
-        (is) => is.repository.toLowerCase().endsWith(`/${repo.name.toLowerCase()}`)
-      );
-      const issuesSynced = await syncIssues(project, repoIssues);
-
       console.log(
-        `${prefix} ✅ Synced (visibility: ${repo.private ? 'private' : 'public'}, tags: ${tagsCount}, releases: ${releasesSynced}, issues: ${issuesSynced})`
+        `${prefix} ✅ Synced (visibility: ${repo.private ? 'private' : 'public'}, tags: ${tagsCount}, releases: ${releasesSynced})`
       );
       successCount++;
     } catch (err: any) {
