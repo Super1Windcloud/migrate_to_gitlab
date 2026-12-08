@@ -30,14 +30,14 @@ export function projectPatch(repo, project) {
 
 export async function syncReleases(context) {
   const { github, gitlab, source, destination, blockedTags } = context;
-  const [upstream, local] = await Promise.all([
-    github.list(source + '/releases'),
-    gitlab.list(destination + '/releases'),
-  ]);
-  const byTag = new Map(local.map(release => [release.tag_name,release]));
   const stats = { releasesUpdated:0, failures: [] };
-  for (const release of upstream) {
-    if (release.draft) continue;
+  const upstream = await github.list(source + '/releases');
+  const published = upstream.filter(release => !release.draft);
+  if (!published.length) return stats;
+
+  const local = await gitlab.list(destination + '/releases');
+  const byTag = new Map(local.map(release => [release.tag_name,release]));
+  for (const release of published) {
     const tag = release.tag_name;
     const route = `${destination}/releases/${encodeURIComponent(tag)}`;
     if (blockedTags.has(tag)) {
